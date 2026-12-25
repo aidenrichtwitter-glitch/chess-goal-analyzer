@@ -70,6 +70,93 @@ export function formatPV(fen, sans) {
 
 function keyOf(fen) { return fen.split(" ").slice(0, 4).join(" "); }
 
+
+function cloneChess(chess) {
+  return new Chess(chess.fen());
+}
+
+function legalCapturesTo(chess, sq) {
+  return chess.moves({ verbose: true }).filter((m) => m.to === sq && m.captured);
+}
+
+function pieceVal(chess, sq) {
+  const pc = chess.get(sq);
+  return pc ? (VAL[pc.type] || 0) : 0;
+}
+
+// Material SEE for the side to move capturing on sq. Positive means the capture wins material.
+function seeCapture(chess, sq) {
+  const caps = legalCapturesTo(chess, sq);
+  if (!caps.length) return 0;
+  caps.sort((a, b) => (VAL[a.piece] || 0) - (VAL[b.piece] || 0));
+  const mv = caps[0];
+  const gained = VAL[mv.captured] || 0;
+  const next = cloneChess(chess);
+  next.move({ from: mv.from, to: mv.to, promotion: mv.promotion || undefined });
+  const reply = seeCapture(next, sq);
+  return gained - Math.max(0, reply);
+}
+
+function pawnCount(chess, color) {
+  return countType(chess, color, "p");
+}
+
+// After the opponent captures on sq, does our pawn count stay the same once recaptures settle?
+function pawnCountAfterExchange(chess, sq, us) {
+  // chess is the position after the opponent has captured on sq, so it is our turn.
+  const before = pawnCount(chess, us);
+  const recaps = legalCapturesTo(chess, sq);
+  if (!recaps.length) return before;
+  // Prefer a pawn recapture, which puts one of our pawns back on the square.
+  recaps.sort((a, b) => (a.piece === "p" ? 0 : 1) - (b.piece === "p" ? 0 : 1) || (VAL[a.piece] || 0) - (VAL[b.piece] || 0));
+  const mv = recaps[0];
+  const next = cloneChess(chess);
+  next.move({ from: mv.from, to: mv.to, promotion: mv.promotion || undefined });
+  // If the opponent can profitably continue, assume they do.
+  if (seeCapture(next, sq) > 0) {
+    const caps = legalCapturesTo(next, sq);
+    caps.sort((a, b) => (VAL[a.piece] || 0) - (VAL[b.piece] || 0));
+    const cont = cloneChess(next);
+    cont.move({ from: caps[0].from, to: caps[0].to, promotion: caps[0].promotion || undefined });
+    return pawnCountAfterExchange(cont, sq, us);
+  }
+  return pawnCount(next, us);
+}
+
+function staticSafety(after, us) {
+  const them = us === "w" ? "b" : "w";
+  const unsafePawns = [];
+  let unsafePieces = 0;
+  if (after.turn() === us) {
+    return { unsafePawns, unsafePieces, checked: false };
+  }
+  const squares = [];
+  for (const row of after.board()) for (const pc of row) {
+    if (pc && pc.color === us && pc.type !== "k") squares.push({ sq: pc.square, type: pc.type });
+  }
+  for (const item of squares) {
+    const caps = legalCapturesTo(after, item.sq);
+    if (!caps.length) continue;
+    if (item.type === "p") {
+      let lost = false;
+      for (const cap of caps) {
+        const next = cloneChess(after);
+        next.move({ from: cap.from, to: cap.to, promotion: cap.promotion || undefined });
+        const kept = pawnCountAfterExchange(next, item.sq, us);
+        const start = pawnCount(after, us);
+        // Opponent only takes if the exchange does not lose them material.
+        const oppGain = (VAL.p) - Math.max(0, seeCapture(next, item.sq));
+        if (kept < start && oppGain >= 0) lost = true;
+      }
+      if (lost) unsafePawns.push(item.sq);
+    } else {
+      const see = seeCapture(after, item.sq);
+      if (see > 0) unsafePieces += 1;
+    }
+  }
+  return { unsafePawns, unsafePieces, checked: true };
+}
+
 // Features of one candidate, from the analyzed side "us".
 export function features(fen, cand, us, priorKeys) {
   const root = new Chess(fen);
@@ -247,6 +334,32 @@ export function features(fen, cand, us, priorKeys) {
     halfmove: parseInt(c.fen().split(" ")[4] || "0", 10) || 0,
     startOwnPawns, pawnsLost: Math.max(0, startOwnPawns - minOwnPawns),
     hangingPawns, attackedPawns, afterOwnPawns, pawnAdvance, passedOwn, pawnsLeftToPromote, ownPromotions,
+    ...staticFields(after, us, firstMove, root),
+  };
+}
+
+
+function staticFields(after, us, firstMove, root) {
+  const safety = staticSafety(after, us);
+  let enemyPawnCaptured = 0;
+  let capturedByPiece = false;
+  if (firstMove && firstMove.captured === "p") {
+    enemyPawnCaptured = 1;
+    capturedByPiece = firstMove.piece !== "p";
+  }
+  // If the capturing piece is itself lost immediately, the capture is not safe.
+  let captureUnsafe = false;
+  if (firstMove && firstMove.captured && after.turn() !== us) {
+    const caps = legalCapturesTo(after, firstMove.to);
+    if (caps.length && seeCapture(after, firstMove.to) > 0) captureUnsafe = true;
+  }
+  return {
+    staticUnsafePawns: safety.unsafePawns.length,
+    staticUnsafeSquares: safety.unsafePawns,
+    staticUnsafePieces: safety.unsafePieces,
+    enemyPawnCaptured,
+    capturedByPiece,
+    captureUnsafe,
   };
 }
 
@@ -327,26 +440,34 @@ function goalScore(preset, f, sfUs, ctx) {
     case "standard":
       return sfUs;
     case "maxqueens": {
-      // Farm queens: keep pawns, promote them, and keep the game going.
-      let s = Math.max(-250, Math.min(250, sfUs)) * 0.15;
-      s += f.ownQPromo * 1600;
-      s += Math.max(0, f.endOwnQ - f.startOwnQ) * 1200;
-      if (f.promo === "q") s += 1400;
-      if (f.promo && f.promo !== "q") s -= 400;
-      s -= f.pawnsLost * 900;
-      s -= f.hangingPawns * 350;
-      // losing pieces, not counting a pawn that promoted
-      const pieceLoss = Math.max(0, f.balanceDrop - f.pawnsLost * 100);
-      if (pieceLoss > 80) s -= 500 + pieceLoss;
-      s += f.pawnAdvance * 40;
-      s += f.passedOwn * 80;
-      s += f.passedPush * 8;
+      // Farm queens: pawn safety first, then promotion progress, then safe captures.
+      const losesGame = (f.checkmate && !f.mateByUs) || sfUs < -100 || sfUs < -50000;
+      const promotesSoon = f.promo === "q" || (f.ownQPromo || 0) > 0 || (f.endOwnQ - f.startOwnQ) > 0;
+      const staticLoss = (f.staticUnsafePawns || 0) + (f.staticUnsafePieces || 0) + (f.captureUnsafe ? 1 : 0);
+      const pvLoss = f.pawnsLost || 0;
+      let s = 0;
+      if (losesGame) s -= 10000000;
+      // Immediate safety is the first priority. A later PV pawn loss is secondary,
+      // because the PV can miss a capture the opponent has available now, and can
+      // also show a later loss on a move that keeps every pawn safe right now.
+      if (staticLoss > 0 && !promotesSoon) s -= 2000000 * staticLoss;
+      else if (staticLoss > 0) s -= 20000 * staticLoss;
+      if (pvLoss > 0 && !promotesSoon) s -= 250 * pvLoss;
+      else if (pvLoss > 0) s -= 80 * pvLoss;
       const canFarm = (f.startOwnPawns || 0) > 0;
-      if (f.checkmate && f.mateByUs && canFarm && f.ownQPromo === 0 && f.promo !== "q") s -= 2500;
-      if (f.stalemate && canFarm) s -= 2200;
-      if (f.checkmate && !f.mateByUs) s -= 20000;
-      if (sfUs < -100) s -= 3000 + Math.min(4000, -100 - sfUs);
-      if (sfUs < -50000) s -= 20000; // getting mated
+      const immediateMate = !!(f.first && f.first.san && f.first.san.includes("#"));
+      if (immediateMate && canFarm && !promotesSoon) s -= 500000;
+      if (f.stalemate && canFarm) s -= 400000;
+      s += (f.ownQPromo || 0) * 12000;
+      s += Math.max(0, (f.endOwnQ || 0) - (f.startOwnQ || 0)) * 10000;
+      if (f.promo === "q") s += 14000;
+      if (f.promo && f.promo !== "q") s -= 400;
+      // Safe capture of an enemy pawn, including by a queen, rook, or bishop.
+      if (f.enemyPawnCaptured && !f.captureUnsafe && staticLoss === 0) s += 2500;
+      else if (f.first && f.first.captured && !f.captureUnsafe && staticLoss === 0) s += 400;
+      s += (f.pawnAdvance || 0) * 20;
+      s += (f.passedOwn || 0) * 30;
+      s += Math.max(-250, Math.min(250, sfUs)) * 0.05;
       return s;
     }
     case "nopieces": {
@@ -517,11 +638,15 @@ function reasonFor(preset, f, sfUs, extra) {
     case "maxqueens":
       if (f.promo === "q") bits.push("promotes to a queen now");
       else if (f.ownQPromo) bits.push("the line promotes to a queen");
-      else if (f.pawnsLost) bits.push("loses " + f.pawnsLost + " pawn" + (f.pawnsLost === 1 ? "" : "s") + " along the line");
-      else if (f.hangingPawns) bits.push("leaves a pawn unprotected");
-      else if (f.isPawn) bits.push("keeps its pawns and moves a pawn forward");
-      else bits.push("keeps its pawns safe for later promotion");
-      if (f.checkmate && f.mateByUs) bits.push("checkmate ends the queen farm");
+      if (f.enemyPawnCaptured && !f.captureUnsafe && !(f.staticUnsafePawns > 0)) {
+        bits.push(f.capturedByPiece ? "safely captures an enemy pawn" : "captures an enemy pawn and keeps its own pawns safe");
+      }
+      if (f.staticUnsafePawns) bits.push("leaves the " + (f.staticUnsafeSquares || []).join(", ") + " pawn open to capture");
+      else if (f.staticUnsafePieces) bits.push("leaves a piece where it can be won");
+      else if (f.pawnsLost) bits.push("loses " + f.pawnsLost + " pawn" + (f.pawnsLost === 1 ? "" : "s") + " later along the line");
+      else if (!bits.length) bits.push("keeps every pawn safe");
+      else if (!f.pawnsLost && !(f.staticUnsafePawns > 0) && !(f.staticUnsafePieces > 0) && !bits.some((b) => b.includes("keeps"))) bits.push("keeps every pawn safe");
+      if (f.first && f.first.san && f.first.san.includes("#")) bits.push("checkmate ends the queen farm");
       break;
     case "nopieces":
       if (f.balanceDrop > 80 || f.ownLost > 130) bits.push("this line loses material");

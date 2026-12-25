@@ -884,7 +884,7 @@ function analyze(seed) {
   const plan = searchPlan(preset, fen, us, hist);
   const searchmoves = plan.allowed;
   const legalN = plan.legalCount || 20;
-  const multipv = Math.max(1, Math.min(64, Math.max(ss.multipv, Math.min(legalN, 40))));
+  const multipv = preset === "maxqueens" ? Math.max(1, Math.min(64, Math.max(ss.multipv, legalN))) : Math.max(1, Math.min(64, Math.max(ss.multipv, Math.min(legalN, 40))));
   const label = engineLabelFor(preset, plan, false);
   const t0 = Date.now();
 
