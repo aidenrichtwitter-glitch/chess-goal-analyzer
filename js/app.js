@@ -2,6 +2,7 @@
 import { Chess, validateFen } from "../vendor/chess.js/chess.js";
 import { Chessboard, COLOR, INPUT_EVENT_TYPE, BORDER_TYPE, Arrows, Markers } from "../vendor/cm-chessboard/cm-chessboard.bundle.js";
 import { PRESETS, SLIDERS, FUN_SLIDERS, DEFAULT_WEIGHTS, getPreset } from "./presets.js";
+import { rerank, searchPlan } from "./rerank.js";
 
 const $ = (id) => document.getElementById(id);
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -34,6 +35,7 @@ const state = {
   editorPiece: "wq",
   lastResult: null,
   analyzing: false,
+  search: { depth: 0, time: 0, multipv: 0 },
 };
 
 const currentFen = () => state.positions[state.index];
@@ -164,6 +166,44 @@ function moveHandler(event) {
   }
 }
 board.enableMoveInput(moveHandler);
+
+// Touch scrolling vs. piece dragging.
+// The board library used to call preventDefault() on touchstart over a piece, which
+// stopped the page from scrolling when a swipe began on a piece. That call is removed
+// in the vendored bundle, so swipes scroll the page. To keep drag-to-move on touch,
+// a short hold (about 160 ms without moving) switches the gesture into drag mode:
+// touchmove is then cancelled so the page does not scroll and the piece follows the finger.
+(function enableTouchDragAfterHold() {
+  const el = $("board");
+  let holdTimer = null;
+  let dragMode = false;
+  let sx = 0, sy = 0, moved = false;
+  const clear = () => { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } };
+  el.addEventListener("touchstart", (e) => {
+    clear();
+    dragMode = false;
+    moved = false;
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    sx = t.clientX; sy = t.clientY;
+    const target = e.target;
+    const sqEl = target && target.closest ? target.closest("[data-square]") : null;
+    if (!sqEl) return;
+    holdTimer = setTimeout(() => { holdTimer = null; if (!moved) dragMode = true; }, 160);
+  }, { passive: true });
+  el.addEventListener("touchmove", (e) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (!moved && (Math.abs(t.clientX - sx) > 8 || Math.abs(t.clientY - sy) > 8)) {
+      moved = true;
+      if (!dragMode) clear();
+    }
+    if (dragMode && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  const end = () => { clear(); dragMode = false; };
+  el.addEventListener("touchend", end, { passive: true });
+  el.addEventListener("touchcancel", end, { passive: true });
+})();
 
 $("board").addEventListener("click", (e) => {
   const sqEl = e.target.closest("[data-square]");
@@ -419,6 +459,23 @@ function selectPreset(id) {
   updatePresetUI();
   renderSavedHighlight();
   positionChanged(true);
+  showBoardAfterPreset();
+}
+
+// Picking a preset (which sits below the board on phones) must leave the board fully visible.
+function showBoardAfterPreset() {
+  const active = document.activeElement;
+  if (active && active.classList && active.classList.contains("preset-btn")) active.blur();
+  const boardEl = $("board");
+  const topbar = document.querySelector(".topbar");
+  const reveal = () => {
+    const r = boardEl.getBoundingClientRect();
+    const bar = topbar ? topbar.getBoundingClientRect().height : 0;
+    const fullyVisible = r.top >= bar - 1 && r.bottom <= window.innerHeight + 1;
+    if (!fullyVisible) window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  };
+  reveal();
+  requestAnimationFrame(reveal);
 }
 
 function updatePresetUI() {
@@ -587,6 +644,8 @@ let sfWorker = null;
 let sfReady = false;
 let sfFailed = false;
 let sfPending = null;
+let sfIgnoreBest = 0;
+let sfSearching = false;
 let requestId = 0;
 let debounceTimer = null;
 let pendingLabel = "";
@@ -614,37 +673,149 @@ function startStockfish() {
   sfWorker.onerror = () => { sfFailed = true; window.__sfFailed = true; if (sfPending) { const p = sfPending; sfPending = null; p.fallback("Stockfish failed to load"); } };
   sfWorker.onmessage = (e) => {
     const line = typeof e.data === "string" ? e.data : "";
-    if (line === "uciok") { sfWorker.postMessage("setoption name MultiPV value 3"); sfWorker.postMessage("isready"); return; }
-    if (line === "readyok") { sfReady = true; window.__sfReady = true; if (sfPending && sfPending.waitingReady) { sfPending.waitingReady = false; sfSendGo(sfPending); } return; }
+    if (line === "uciok") { sfWorker.postMessage("isready"); return; }
+    if (line === "readyok") { sfReady = true; window.__sfReady = true; if (sfPending && sfPending.waitingReady) { sfPending.waitingReady = false; if (sfIgnoreBest > 0) sfPending.waitingStop = true; else sfSendGo(sfPending); } return; }
     if (!sfPending) return;
-    if (line.startsWith("info ") && line.includes(" pv ")) {
-      const mpv = /multipv (\d+)/.exec(line);
-      const idx = mpv ? parseInt(mpv[1], 10) : 1;
+    if (line.startsWith("info ")) {
+      const nps = / nps (\d+)/.exec(line);
+      const nodes = / nodes (\d+)/.exec(line);
       const d = /depth (\d+)/.exec(line);
-      const cp = /score cp (-?\d+)/.exec(line);
-      const mate = /score mate (-?\d+)/.exec(line);
-      const pv = line.split(" pv ")[1].trim().split(/\s+/);
-      sfPending.infos[idx] = { depth: d ? +d[1] : 0, cp: cp ? +cp[1] : null, mate: mate ? +mate[1] : null, pv };
+      if (nps) sfPending.nps = +nps[1];
+      if (nodes) sfPending.nodes = +nodes[1];
+      if (d && line.includes(" pv ")) sfPending.depth = Math.max(sfPending.depth || 0, +d[1]);
+      if (line.includes(" pv ")) {
+        const mpv = /multipv (\d+)/.exec(line);
+        const idx = mpv ? parseInt(mpv[1], 10) : 1;
+        const cp = /score cp (-?\d+)/.exec(line);
+        const mate = /score mate (-?\d+)/.exec(line);
+        const pv = line.split(" pv ")[1].trim().split(/\s+/);
+        const bound = line.includes(" lowerbound") || line.includes(" upperbound");
+        if (!bound || !sfPending.infos[idx]) sfPending.infos[idx] = { depth: d ? +d[1] : 0, cp: cp ? +cp[1] : null, mate: mate ? +mate[1] : null, pv };
+        sfPending.dirty = true;
+      }
+      scheduleLive();
     } else if (line.startsWith("bestmove")) {
+      if (sfIgnoreBest > 0) {
+        sfIgnoreBest--;
+        if (sfPending && sfPending.waitingStop) { sfPending.waitingStop = false; if (sfReady) sfSendGo(sfPending); }
+        return;
+      }
       const p = sfPending;
       sfPending = null;
-      p.done(p.infos);
+      p.done(p.infos, p);
     }
   };
   sfWorker.postMessage("uci");
 }
 
+let liveTimer = null;
+function scheduleLive() {
+  if (liveTimer) return;
+  liveTimer = setTimeout(() => {
+    liveTimer = null;
+    const p = sfPending;
+    if (!p || !p.dirty || p.id !== requestId) return;
+    p.dirty = false;
+    try { p.live(p.infos, p); } catch (e) { console.error(e); }
+  }, 180);
+}
+
+function positionCommand(fen) {
+  const moves = historyMoves();
+  if (moves.length && state.positions[0]) {
+    return "position fen " + state.positions[0] + " moves " + moves.map((m) => m.from + m.to + (m.promotion || "")).join(" ");
+  }
+  return "position fen " + fen;
+}
+
 function sfSendGo(p) {
-  sfWorker.postMessage("setoption name MultiPV value 3");
-  sfWorker.postMessage("position fen " + p.fen);
-  sfWorker.postMessage("go depth " + p.depth + " movetime " + p.movetime);
+  sfWorker.postMessage("setoption name MultiPV value " + p.multipv);
+  sfWorker.postMessage(p.position || ("position fen " + p.fen));
+  let go = "go depth " + p.depth + " movetime " + p.movetime;
+  if (p.searchmoves && p.searchmoves.length) go += " searchmoves " + p.searchmoves.join(" ");
+  sfWorker.postMessage(go);
 }
 
 function stopAnalysis() {
   requestId++;
   if (goalWorker) { goalWorker.terminate(); goalWorker = null; }
-  if (sfPending && sfWorker) { try { sfWorker.postMessage("stop"); } catch (e) {} sfPending = null; }
+  if (sfPending && sfWorker) {
+    if (!sfPending.waitingReady && !sfPending.waitingStop) sfIgnoreBest++;
+    try { sfWorker.postMessage("stop"); } catch (e) {}
+    sfPending = null;
+  }
   state.analyzing = false;
+}
+
+function searchSettings() {
+  const phone = window.innerWidth <= 860 || (window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  const depth = state.search.depth || (phone ? 16 : 18);
+  const time = state.search.time || (phone ? 2.5 : 4);
+  const multipv = state.search.multipv || (phone ? 16 : 24);
+  return { depth, timeMs: Math.round(time * 1000), multipv, phone };
+}
+
+function engineLabelFor(preset, plan, fallback) {
+  if (fallback) return "engine: custom";
+  const hard = ["pawnstorm", "turtle", "berserker", "kingwalk", "underpromoter"].includes(preset);
+  if (preset === "standard") return "engine: Stockfish";
+  if (hard && plan && plan.allowed) return "engine: Stockfish + goal (searchmoves)";
+  return "engine: Stockfish + goal";
+}
+
+function historyPayload() {
+  return historyMoves().map((m) => ({ color: m.color, piece: m.piece, from: m.from, to: m.to, promotion: m.promotion, captured: m.captured, flags: m.flags, san: m.san }));
+}
+
+function candidatesFromInfos(infos) {
+  return Object.keys(infos).map(Number).sort((a, b) => a - b).map((k) => infos[k]).filter((x) => x && x.pv && x.pv.length);
+}
+
+function whiteEvalFromInfos(infos, fen) {
+  const best = infos[1];
+  if (!best) return null;
+  const mover = fen.split(" ")[1] === "b" ? "b" : "w";
+  if (best.mate != null) return { mate: mover === "w" ? best.mate : -best.mate };
+  if (best.cp == null) return null;
+  return { cp: mover === "w" ? best.cp : -best.cp };
+}
+
+function buildSfResult(fen, infos, us, preset, seed, meta) {
+  const cands = candidatesFromInfos(infos);
+  const hist = historyPayload();
+  const ranked = rerank({ fen, us, preset, candidates: cands, weights: state.weights, history: hist, priorKeys: priorKeys(), seed });
+  const depth = meta.depth || (cands[0] && cands[0].depth) || 0;
+  return {
+    lines: ranked.lines,
+    notes: ranked.notes,
+    depth,
+    nodes: meta.nodes || 0,
+    nps: meta.nps || 0,
+    ms: meta.ms,
+    sfWhite: whiteEvalFromInfos(infos, fen),
+    moverIsUs: ranked.moverIsUs,
+    engine: meta.label,
+  };
+}
+
+function showLive(result, meta) {
+  const el = $("liveSearch");
+  if (el) {
+    const nps = meta.nps ? (meta.nps >= 1000000 ? (meta.nps / 1000000).toFixed(1) + "M" : Math.round(meta.nps / 1000) + "k") : "-";
+    const ev = result.sfWhite ? (result.sfWhite.mate != null ? "M" + result.sfWhite.mate : (result.sfWhite.cp / 100).toFixed(2)) : "-";
+    el.hidden = false;
+    el.textContent = "depth " + (result.depth || 0) + " | " + nps + " n/s | eval " + ev;
+  }
+  if (!result.lines || !result.lines.length) return;
+  state.lastResult = result;
+  const ol = $("recommendations");
+  ol.innerHTML = result.lines.map((l, i) => {
+    const score = l.scoreText ? l.scoreText : formatGoalScore(l.score);
+    return '<li class="rec r' + (i + 1) + '" data-uci="' + l.uci + '"><span class="rank">' + (i + 1) + '</span><div><div><span class="san">' + escapeHtml(l.san) + '</span> <span class="muted small">SF ' + escapeHtml(l.sfText || "") + '</span></div><div class="reason">' + escapeHtml(l.reason || "") + '</div><div class="pv">' + escapeHtml(l.pvText || "") + '</div></div><span class="score" title="Goal score">' + score + "</span></li>";
+  }).join("");
+  drawArrows(result.lines);
+  updateEvalBar(result);
+  $("engineLabel").textContent = "· " + (meta.label || "");
 }
 
 function analyze(seed) {
@@ -663,42 +834,75 @@ function analyze(seed) {
     return;
   }
   state.analyzing = true;
+  window.__lastAnalysis = null;
+  const preset = state.modified && getPreset(state.presetId).engine !== "fun" ? "custom" : state.presetId;
   const p = getPreset(state.presetId);
   const us = sideToAnalyze();
-  const depth = Math.round(state.weights.depth || 4);
-  const timeMs = Math.round((state.weights.time || 2.5) * 1000);
+  const ss = searchSettings();
   setStatus("Analyzing… (" + (state.customName || p.name) + (state.modified ? ", modified" : "") + ")");
   $("recommendations").innerHTML = '<li class="muted">Thinking…</li>';
+  const live = $("liveSearch");
+  if (live) { live.hidden = false; live.textContent = "depth 0 | starting"; }
 
-  const modifiedGoal = state.modified && p.engine !== "fun";
-  const useStockfish = p.engine === "stockfish" && !state.modified && !sfFailed;
-  if (useStockfish) {
-    startStockfish();
-    if (sfWorker && !sfFailed) {
-      sfPending = {
-        id, fen, depth: Math.max(depth + 6, 10), movetime: timeMs, infos: {}, us,
-        waitingReady: !sfReady,
-        done: (infos) => { if (id !== requestId) return; finishAnalysis(stockfishResult(fen, infos, us), null, "Stockfish 19 lite"); },
-        fallback: () => { if (id !== requestId) return; runGoalWorker(id, fen, us, depth, timeMs, "Built-in engine (Stockfish unavailable)"); },
-      };
-      if (sfReady) sfSendGo(sfPending);
-      setTimeout(() => { if (sfPending && sfPending.id === id && !sfReady) { sfFailed = true; const pp = sfPending; sfPending = null; pp.fallback(); } }, 15000);
-      return;
-    }
-  }
-  const funActive = p.engine === "fun" && !(state.modified && false);
-  if (funActive) {
-    pendingLabel = "Fun engine";
+  const hist = historyPayload();
+  const plan = searchPlan(preset, fen, us, hist);
+  const searchmoves = plan.allowed;
+  const legalN = plan.legalCount || 20;
+  const multipv = Math.max(1, Math.min(64, Math.max(ss.multipv, Math.min(legalN, 40))));
+  const label = engineLabelFor(preset, plan, false);
+  const t0 = Date.now();
+
+  const fallback = () => {
+    if (id !== requestId) return;
+    runCustomFallback(id, fen, us, preset, ss, seed);
+  };
+
+  startStockfish();
+  if (!sfWorker || sfFailed) { fallback(); return; }
+  sfPending = {
+    id, fen, depth: ss.depth, movetime: ss.timeMs, multipv, infos: {}, us, searchmoves,
+    position: positionCommand(fen),
+    waitingReady: !sfReady,
+    live: (infos, pend) => {
+      const result = buildSfResult(fen, infos, us, preset, seed, { depth: pend.depth, nodes: pend.nodes, nps: pend.nps, label });
+      showLive(result, { nps: pend.nps, label });
+      setStatus("Analyzing… depth " + (pend.depth || 0) + (pend.nps ? " | " + Math.round(pend.nps / 1000) + "k n/s" : ""));
+    },
+    done: (infos, pend) => {
+      if (id !== requestId) return;
+      const result = buildSfResult(fen, infos, us, preset, seed, { depth: pend.depth, nodes: pend.nodes, nps: pend.nps, ms: Date.now() - t0, label });
+      result.label = label;
+      if (preset === "stalemate") {
+        refineStalemate(id, fen, us, result, label);
+        return;
+      }
+      finishAnalysis(result, null, label);
+    },
+    fallback,
+  };
+  if (sfIgnoreBest > 0) sfPending.waitingStop = true;
+  else if (sfReady) sfSendGo(sfPending);
+  setTimeout(() => { if (sfPending && sfPending.id === id && !sfReady) { sfFailed = true; const pp = sfPending; sfPending = null; pp.fallback(); } }, 15000);
+}
+
+function refineStalemate(id, fen, us, sfResult, label) {
+  pendingLabel = label;
+  getGoalWorker().postMessage({ type: "analyze", kind: "stalemate", id, fen, us, timeMs: Math.min(2500, searchSettings().timeMs), sfResult });
+}
+
+function runCustomFallback(id, fen, us, preset, ss, seed) {
+  pendingLabel = "engine: custom";
+  const p = getPreset(state.presetId);
+  if (p.engine === "fun" && preset !== "custom") {
     getGoalWorker().postMessage({
       type: "analyze", kind: "fun", id, fen, us, preset: p.id, weights: state.weights,
-      depth: Math.min(depth, 4), timeMs,
-      history: historyMoves().map((m) => ({ color: m.color, piece: m.piece, from: m.from, to: m.to, promotion: m.promotion, captured: m.captured, flags: m.flags, san: m.san })),
-      priorFens: priorKeys(), seed: seed != null ? seed : Math.floor(Math.random() * 1e9),
+      depth: 8, timeMs: ss.timeMs,
+      history: historyPayload(), priorFens: priorKeys(), seed: seed != null ? seed : Math.floor(Math.random() * 1e9),
       chaosN: state.weights.chaosN || 5, chaosTolerance: state.weights.chaosTolerance ?? 150, tolerance: state.weights.tolerance,
     });
     return;
   }
-  runGoalWorker(id, fen, us, depth, timeMs, p.engine === "stockfish" ? (state.modified ? "Built-in engine (modified sliders)" : "Built-in engine") : (modifiedGoal ? "Built-in goal engine (modified)" : "Built-in goal engine"));
+  getGoalWorker().postMessage({ type: "analyze", kind: "fast", id, fen, us, weights: state.weights, depth: 12, timeMs: ss.timeMs, preset });
 }
 
 function runGoalWorker(id, fen, us, depth, timeMs, label) {
@@ -800,7 +1004,13 @@ function finishAnalysis(result, error, label) {
   updatePhase();
   const depthTxt = result.depth ? " depth " + result.depth : "";
   setStatus("Done." + depthTxt + (result.ms != null ? " (" + (result.ms / 1000).toFixed(1) + " s)" : "") + ". Analyzing for " + (us === "w" ? "White" : "Black") + ".");
-  window.__lastAnalysis = { preset: state.presetId, lines, notes: noteList, fen: currentFen(), label: $("engineLabel").textContent, depth: result.depth };
+  window.__lastAnalysis = { preset: state.presetId, lines, notes: noteList, fen: currentFen(), label: $("engineLabel").textContent, depth: result.depth, nps: result.nps || 0, nodes: result.nodes || 0, depthCustom: result.depthCustom || 0 };
+  const live = $("liveSearch");
+  if (live) {
+    const nps = result.nps ? (result.nps >= 1000000 ? (result.nps / 1000000).toFixed(1) + "M" : Math.round(result.nps / 1000) + "k") : "";
+    live.hidden = false;
+    live.textContent = "depth " + (result.depth || 0) + (nps ? " | " + nps + " n/s" : "") + (result.depthCustom ? " | stalemate search depth " + result.depthCustom : "");
+  }
   if (pendingPlayBest) { pendingPlayBest = false; }
 }
 
@@ -981,6 +1191,16 @@ function init() {
       if (last.side === "b") { state.orientation = "b"; board.setOrientation(COLOR.black, false); }
     }
   } catch (e) {}
+
+  const phone = window.innerWidth <= 860 || (window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  if (phone) { $("setDepth").value = "16"; $("setTime").value = "2.5"; $("setMpv").value = "16"; }
+  const readSearch = () => {
+    state.search.depth = Math.max(8, Math.min(30, parseInt($("setDepth").value, 10) || 0));
+    state.search.time = Math.max(1, Math.min(20, parseFloat($("setTime").value) || 0));
+    state.search.multipv = Math.max(3, Math.min(40, parseInt($("setMpv").value, 10) || 0));
+  };
+  ["setDepth", "setTime", "setMpv"].forEach((id) => $(id).addEventListener("change", () => { readSearch(); positionChanged(true); }));
+  readSearch();
 
   syncBoard(false);
   selectPreset("standard");
