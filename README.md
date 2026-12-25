@@ -20,7 +20,7 @@ Tip: if it says "It's Black to move, not White", the arrows show the opponent's 
 | Preset | What it does |
 |---|---|
 | Standard Winning | Normal best play, using the Stockfish 19 engine (lite version). |
-| Max Queens / Promotions | Big bonus for promotions and for every queen on your side. Pushes passed pawns, avoids trading away pawns, and never underpromotes when a queen is possible. |
+| Max Queens / Promotions | Saves its pawns and promotes as many as possible to queens, without losing the game or pieces. Keeps the game going to farm queens instead of chasing checkmate while pawns can still promote. Takes mate only when no pawns remain or to avoid danger, and does not walk into mate. |
 | Lose No Pieces | Very heavy penalty for losing any of your own material and for leaving pieces hanging. Safe moves first, even at the cost of winning chances. |
 | Queen Sac then Hard Mode | While you still have your queen, it tries to get rid of it (trade it or give it away for compensation) without walking into mate. Once the queen is gone, it switches to full-strength winning play. The current phase is shown above the recommendations. |
 | Aggressive Material Grab | Rewards captures and material gains, plus pressure on the enemy king. |
