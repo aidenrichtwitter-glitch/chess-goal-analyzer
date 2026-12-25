@@ -49,7 +49,7 @@ Tip: if it says "It's Black to move, not White", the arrows show the opponent's 
 
 ## Tuning sliders
 
-Open **Tune the evaluation**. The sliders are visible for every preset. Moving an evaluation slider marks the preset as **modified** and switches to the built-in goal engine with your values.
+Open **Tune the evaluation**. The sliders are visible for every preset. Moving an evaluation slider marks the preset as **modified** and re-ranks the Stockfish candidates with your slider values.
 
 - **Piece values** (pawn, knight, bishop, rook, queen): how much each piece is worth.
 - **Own-material-loss penalty**: higher means it hates losing its own pieces more.
@@ -59,6 +59,7 @@ Open **Tune the evaluation**. The sliders are visible for every preset. Moving a
 - **King safety**, **Mobility**, **Aggression / capture bonus**: how much it cares about each.
 - **Risk tolerance**: 0 = very careful about hanging pieces, 100 = ignores danger.
 - **Search depth** and **Search time**: higher is stronger but slower.
+- **Depth**, **Time (s)** and **MultiPV** next to Analyze set how deep Stockfish searches, how long it may think, and how many candidate moves it compares. Defaults: depth 18, 4 seconds and MultiPV 24 on desktop; depth 16, 2.5 seconds and MultiPV 16 on phones.
 - Fun presets add their own knobs: Chaos N and tolerance, and the soundness tolerance for Annoyance and Style Points.
 
 **Saved presets:** type a name and press **Save**. Saved presets stay in your browser (localStorage). **Export JSON** downloads them and shows the JSON in the box. To import, paste JSON into the box and press **Import JSON**, or press Import with an empty box to choose a file.
@@ -112,7 +113,9 @@ and visit http://localhost:8000
 - css/style.css: styling, dark theme
 - js/app.js: board, controls, presets, saved presets
 - js/presets.js: preset definitions and slider ranges
-- js/engine.js: built-in goal-aware search (alpha-beta, iterative deepening, quiescence, move ordering)
+- js/engine.js: earlier built-in goal-aware search, kept as a fallback
+- js/fast-engine.js: faster built-in engine (0x88, transposition table, pruning) used when Stockfish cannot run and for forced-stalemate search
+- js/rerank.js: re-ranks Stockfish candidates with each preset's goal
 - js/fun.js: Fun / Chaos preset rules
 - js/engine-worker.js: runs the built-in engine in the background so the page doesn't freeze
 - vendor/chess.js/chess.js: chess rules (chess.js 1.4.0, BSD-2-Clause)
@@ -123,13 +126,21 @@ and visit http://localhost:8000
 
 ## Engine approach
 
-- **Standard Winning** uses Stockfish 19 lite (single-threaded). It does not need special server headers, so it works on GitHub Pages. The WebAssembly data is embedded as base64 text inside the .js file, so the site has no binary files.
-- **All other presets** use the built-in JavaScript engine with a customizable evaluation. If you move a slider on Standard Winning, the built-in engine takes over with your slider values. If Stockfish cannot start, the built-in engine is used automatically.
+- **Every preset** uses Stockfish 19 lite (single-threaded) by default. It does not need special server headers, so it works on GitHub Pages. The WebAssembly data is embedded as base64 text inside the .js file, so the site has no binary files.
+- Standard Winning plays Stockfish's best moves. Goal and fun presets re-rank Stockfish's MultiPV candidates with a goal score: Stockfish's evaluation plus goal terms measured on the position after the move and along each candidate's principal variation (material lost or won, queens and promotions, king moves, checks, captures, repetitions, opponent mobility).
+- Hard-rule presets (Pawn Storm Only, Turtle, Berserker, King Walk, Underpromoter) use Stockfish searchmoves so the deep search only considers allowed moves. Copycat puts the mirror move first when it is legal and shows its evaluation.
+- Stalemate Hunter also runs the built-in engine with a stalemate evaluation to look for forced stalemates.
+- The label next to Recommended moves says which engine was used: engine Stockfish, engine Stockfish + goal, engine Stockfish + goal (searchmoves), or engine custom if Stockfish cannot start.
+- Results stream while the search deepens: the live line shows depth, nodes per second and evaluation, and the arrows update.
+- The built-in JavaScript engine is the fallback. It uses a 0x88 board, a transposition table, null-move pruning, late move reductions, killer and history ordering, aspiration windows and check extensions.
 - Both engines run in Web Workers in the background.
+- Multi-threaded Stockfish is not used. GitHub Pages cannot send the cross-origin isolation headers it needs, and a service-worker shim would reload the page and is not reliable enough for this text-only site. The single-threaded engine already reaches about depth 18 in a few seconds.
 
 ## Limitations
 
-- The built-in engine is much weaker than Stockfish and usually reaches depth 3-4 within the default time. Raise the search time for deeper analysis.
-- The built-in engine prefers developing knights over central pawns in the opening, so its "normal" play is not identical to Stockfish's.
+- At the default settings Stockfish usually reaches about depth 16-18. The built-in fallback engine reaches about depth 7-10 in a few seconds, versus depth 2-4 before this update.
+- Goal re-ranking follows Stockfish's principal variations. A goal that depends on a line Stockfish would not play can be missed if that line is not among the MultiPV candidates.
+- On a phone, swiping on the board scrolls the page. To drag a piece, hold it briefly (about a sixth of a second) and then drag. Tapping a piece and then its destination still works.
+- Choosing a preset scrolls back so the whole board is visible.
 - Copycat and Drawish use the Moves list. If you paste a FEN or use Setup, there is no earlier history.
 - Fun presets are for fun. Their scores are not normal chess evaluations.

@@ -171,3 +171,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0 6px; }
 [hidden] { display: none !important; }
 
 .recs li.rec { cursor: pointer; }
+
+.live-search { font-variant-numeric: tabular-nums; }
+.search-settings input[type="number"] { width: 4.2em; background: #141311; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; font-size: 0.9rem; }
+#board, #board * { touch-action: pan-y; }

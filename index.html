@@ -47,6 +47,7 @@
     </div>
 
     <div class="status" id="status" role="status" aria-live="polite">Loading…</div>
+    <div class="status live-search" id="liveSearch" hidden>depth 0</div>
 
     <div class="card movelist-card">
       <h2>Moves</h2>
@@ -74,6 +75,12 @@
         <button id="btnAnalyze" class="btn primary" type="button">Analyze</button>
         <button id="btnReroll" class="btn" type="button" hidden>🎲 Reroll</button>
         <label class="inline check"><input type="checkbox" id="autoAnalyze" checked> Auto-analyze</label>
+      </div>
+      <div class="row search-settings" id="searchSettings">
+        <label class="inline">Depth <input id="setDepth" type="number" min="8" max="30" step="1" value="18" aria-label="Search depth"></label>
+        <label class="inline">Time (s) <input id="setTime" type="number" min="1" max="20" step="0.5" value="4" aria-label="Search time in seconds"></label>
+        <label class="inline">MultiPV <input id="setMpv" type="number" min="3" max="40" step="1" value="24" aria-label="MultiPV candidate count"></label>
+
       </div>
     </div>
 
