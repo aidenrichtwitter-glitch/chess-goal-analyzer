@@ -1,2 +1,135 @@
-# chess-goal-analyzer
-Customizable chess analysis board with goal presets (max queens, lose no pieces, queen sac, fun/chaos modes) - runs fully in the browser
+# Chess Goal Analyzer
+
+A chess analysis board, similar to the Lichess analysis board, where **you choose the goal**. Pick a preset such as "Max Queens / Promotions" or "Lose No Pieces", and the top 3 moves for that goal are drawn as arrows on the board.
+
+It is a plain web page: HTML, CSS and JavaScript only. There is no backend, no build step, and nothing is loaded from other websites. It works on GitHub Pages and Vercel, on a computer or a phone.
+
+## Use it with Duolingo Chess (or any game)
+
+1. **Copy the position.** If your game gives you a FEN (a text code for a position), paste it into the **Position (FEN)** box and press **Load**. If not, press **Setup**, tap a piece in the palette, then tap squares to place it. Choose who moves next, then press **Done**.
+2. **Choose your side** in **Analyze for**: White or Black. The board flips to put your side at the bottom. (**Flip** turns it back.)
+3. **Tap a preset**, for example **Max Queens / Promotions**.
+4. **Look at the arrows.** The thick green arrow is the best move for your goal, blue is second, and thin orange is third. The list under the board explains each move. Play the green move in your real game.
+5. **Play your opponent's reply** on this board too, by dragging the piece. New arrows appear for your next move.
+6. Repeat until the game ends. **Undo** takes back a move if you make a mistake. Tap a move in the **Moves** list to jump back to that point.
+
+Tip: if it says "It's Black to move, not White", the arrows show the opponent's replies. Play the opponent's move on the board and you will get your own suggestion.
+
+## Goal presets
+
+| Preset | What it does |
+|---|---|
+| Standard Winning | Normal best play, using the Stockfish 19 engine (lite version). |
+| Max Queens / Promotions | Big bonus for promotions and for every queen on your side. Pushes passed pawns, avoids trading away pawns, and never underpromotes when a queen is possible. |
+| Lose No Pieces | Very heavy penalty for losing any of your own material and for leaving pieces hanging. Safe moves first, even at the cost of winning chances. |
+| Queen Sac then Hard Mode | While you still have your queen, it tries to get rid of it (trade it or give it away for compensation) without walking into mate. Once the queen is gone, it switches to full-strength winning play. The current phase is shown above the recommendations. |
+| Aggressive Material Grab | Rewards captures and material gains, plus pressure on the enemy king. |
+| Defensive / Fortress | Rewards king safety and trading pieces when ahead, and penalizes risky moves. |
+| Custom | Your own mix of all the sliders. |
+
+## Fun / Chaos presets
+
+| Preset | What it does |
+|---|---|
+| Queen Hoarder Extreme | The only goal is the number of queens on its side, including promotions. It ignores king safety and mate threats and will lose the game to get one more queen. |
+| Chaos Mode | Takes the top N moves (about 5, adjustable) within a tolerance and picks randomly, weighted toward the least engine-like ones. Press **Reroll** to pick again. |
+| Sacrifice Everything | Rewards losing its own material as fast as possible, queen and rooks first. Hanging pieces and moving into captures is good. |
+| Stalemate Hunter | Rewards positions where the opponent has few legal moves and is not in check. A stalemate for either side is a huge bonus, and checkmate for either side is heavily penalized. |
+| King Walk | Strongly prefers king moves, with a bonus for the distance the king travels and for its advancement. Other pieces move only if the king can't. |
+| Pawn Storm Only | Hard filter: pawn moves only. If there is no legal pawn move, it falls back to the best normal move and says so. |
+| Underpromoter | When promoting, always chooses a knight, bishop or rook (whichever is best) and never a queen. Otherwise plays normally, with a bonus for pushing toward promotion. |
+| Copycat | Mirrors the opponent's last move (squares flipped to your side, same piece type). If that is illegal, it picks the closest analogue (same piece type, or same destination file or rank), otherwise plays normally. It uses the Moves list, so if you only pasted a FEN it says there is no last move. |
+| Maximum Material Hoarder | Never trades. Allows captures only when the expected net material gain is positive, and penalizes exchanges and positions where its pieces can be traded off. |
+| Annoyance Engine | Bonus for unnecessary checks, pins, knights on the rim, pieces on odd squares, retreats, and moves that leave the opponent few good replies, while staying roughly sound (within a tolerance). |
+| Turtle | Hard filter: no piece may go past its own 4th rank (rank 4 for White, rank 5 for Black), plus a bonus for compact defense. Falls back if no move stays inside. |
+| Berserker | If any capture is legal, it must capture. It picks the best capture, even if the capture is bad. |
+| Style Points | Bonus for checks, sacrifices, underpromotions, long-distance moves, castling, en passant and discovered checks. Accepts being up to about 1.5 pawns worse (adjustable). |
+| Time Waster | Prefers moves that prolong the game. Avoids captures, checks, mates and pawn moves (because of the 50-move rule), and makes quiet shuffles while staying safe. |
+| Drawish | Prefers repetitions (using the move history), simplification, opposite-colored bishops, symmetrical pawns, and an evaluation near 0. Gives a bonus for a claimable draw. |
+
+## Tuning sliders
+
+Open **Tune the evaluation**. The sliders are visible for every preset. Moving an evaluation slider marks the preset as **modified** and switches to the built-in goal engine with your values.
+
+- **Piece values** (pawn, knight, bishop, rook, queen): how much each piece is worth.
+- **Own-material-loss penalty**: higher means it hates losing its own pieces more.
+- **Promotion bonus**: higher means it tries harder to promote.
+- **Passed-pawn bonus**: higher means it pushes passed pawns more.
+- **Queen-presence bonus / penalty**: positive keeps its queen, negative encourages getting rid of it.
+- **King safety**, **Mobility**, **Aggression / capture bonus**: how much it cares about each.
+- **Risk tolerance**: 0 = very careful about hanging pieces, 100 = ignores danger.
+- **Search depth** and **Search time**: higher is stronger but slower.
+- Fun presets add their own knobs: Chaos N and tolerance, and the soundness tolerance for Annoyance and Style Points.
+
+**Saved presets:** type a name and press **Save**. Saved presets stay in your browser (localStorage). **Export JSON** downloads them and shows the JSON in the box. To import, paste JSON into the box and press **Import JSON**, or press Import with an empty box to choose a file.
+
+## Scores
+
+The number next to each move is the **goal score** for the chosen preset, from the point of view of the side being analyzed. Higher is better for that goal. For Standard Winning it is Stockfish's evaluation for the side to move (+1.00 means about one pawn better). Fun presets can show very large scores because they chase unusual goals. The bar beside the board is a normal evaluation: the white part grows when White is better.
+
+## Put it online for free
+
+### Option A: GitHub Pages (upload in the browser, no tools)
+
+1. Unzip the site zip on your computer so you can see index.html and the folders css, js and vendor.
+2. Sign in at https://github.com and click **+** (top right), then **New repository**.
+3. Name it chess-goal-analyzer, choose **Public**, and click **Create repository**.
+4. Click **Add file**, then **Upload files**.
+5. Drag index.html, README.md, and the css, js and vendor folders into the upload area. Also include .nojekyll (on a Mac press Cmd+Shift+. to see hidden files; on Windows turn on "Hidden items" in the View menu). If you can't upload .nojekyll, create it later: **Add file**, **Create new file**, type .nojekyll, and click **Commit changes**.
+6. Click **Commit changes**.
+7. Open the repository's **Settings** tab, then **Pages** in the left menu.
+8. Under **Build and deployment**, set **Source** to **Deploy from a branch**, **Branch** to **main** and folder **/ (root)**, then click **Save**.
+9. Wait a minute and refresh. Your site is at https://aidenrichtwitter-glitch.github.io/chess-goal-analyzer/
+
+Every file is plain text, so the site can also be uploaded by tools that push text files.
+
+### Option B: Vercel
+
+1. Do Option A steps 1-6 first so the files are in a GitHub repository.
+2. Sign in at https://vercel.com with GitHub, click **Add New...**, then **Project**.
+3. Find chess-goal-analyzer and click **Import**.
+4. Leave the settings as they are (Framework Preset: **Other**, no build command) and click **Deploy**.
+5. Vercel gives you a link like https://chess-goal-analyzer.vercel.app
+
+Alternative without GitHub, using the Vercel command line (needs Node.js installed):
+
+1. Open a terminal in the unzipped folder.
+2. Run: npx vercel
+   Answer the questions (log in if asked, accept the defaults).
+3. Run: npx vercel --prod
+   to publish it.
+
+No vercel.json is needed.
+
+### Open it on your own computer
+
+Double-clicking index.html may not work because browsers block background workers for local files. Instead, open a terminal in the folder, run: python3 -m http.server 8000
+and visit http://localhost:8000
+
+## Files
+
+- index.html: the page (piece images are included inside it)
+- css/style.css: styling, dark theme
+- js/app.js: board, controls, presets, saved presets
+- js/presets.js: preset definitions and slider ranges
+- js/engine.js: built-in goal-aware search (alpha-beta, iterative deepening, quiescence, move ordering)
+- js/fun.js: Fun / Chaos preset rules
+- js/engine-worker.js: runs the built-in engine in the background so the page doesn't freeze
+- vendor/chess.js/chess.js: chess rules (chess.js 1.4.0, BSD-2-Clause)
+- vendor/cm-chessboard/cm-chessboard.bundle.js: board, arrows and markers (cm-chessboard 8.15.8, MIT; piece graphics CC BY-SA 3.0, Wikimedia Commons / Cburnett)
+- vendor/stockfish/stockfish-lite-single-embedded.js: Stockfish 19 lite, single-threaded (GPLv3), with its engine data embedded as text so no binary file is needed
+- vendor/stockfish/COPYING.txt: GPLv3 license text for Stockfish
+- .nojekyll: tells GitHub Pages to serve the files as they are
+
+## Engine approach
+
+- **Standard Winning** uses Stockfish 19 lite (single-threaded). It does not need special server headers, so it works on GitHub Pages. The WebAssembly data is embedded as base64 text inside the .js file, so the site has no binary files.
+- **All other presets** use the built-in JavaScript engine with a customizable evaluation. If you move a slider on Standard Winning, the built-in engine takes over with your slider values. If Stockfish cannot start, the built-in engine is used automatically.
+- Both engines run in Web Workers in the background.
+
+## Limitations
+
+- The built-in engine is much weaker than Stockfish and usually reaches depth 3-4 within the default time. Raise the search time for deeper analysis.
+- The built-in engine prefers developing knights over central pawns in the opening, so its "normal" play is not identical to Stockfish's.
+- Copycat and Drawish use the Moves list. If you paste a FEN or use Setup, there is no earlier history.
+- Fun presets are for fun. Their scores are not normal chess evaluations.
