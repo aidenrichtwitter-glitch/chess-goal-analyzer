@@ -54,7 +54,7 @@ export const PRESETS = [
   {
     id: "maxqueens", group: "goal", name: "Max Queens / Promotions", engine: "goal",
     short: "Get as many queens as possible: push pawns, promote, keep pawns.",
-    help: "Big bonus for promotions and for every queen on your side. It pushes passed pawns toward promotion, avoids trading away its pawns, and never chooses an underpromotion when a queen is possible.",
+    help: "Saves its pawns and tries to promote as many of them as possible to queens, without losing the game or its pieces. It keeps the game going so more pawns can become queens, and it does not chase checkmate while pawns can still promote. It only takes a mate when no pawns are left to promote, or when it must avoid danger. It will not walk into mate, and it avoids stalemating the opponent while pawns remain.",
     weights: W({ q: 1300, promotion: 1500, passed: 90, queenPresence: 500, ownLoss: 0.5, pawnKeep: 70, risk: 60 }),
   },
   {

@@ -85,6 +85,9 @@ export function features(fen, cand, us, priorKeys) {
   let ownMin = startOwn;
   let balMin = startOwn - startThem;
   let ownQPromo = 0, ownUnder = 0, themQPromo = 0;
+  const startOwnPawns = countType(root, us, "p");
+  let minOwnPawns = startOwnPawns;
+  let ownPromotions = 0;
   let queenGoneEarly = false;
   let ownCaptures = 0, ownChecks = 0, ownPawnMoves = 0, ownKingMoves = 0;
   let capturedValueByUs = 0;
@@ -106,13 +109,15 @@ export function features(fen, cand, us, priorKeys) {
       if (byUs) { ownCaptures++; capturedValueByUs += VAL[mv.captured] || 0; }
     }
     if (mv.promotion) {
-      if (byUs) { if (mv.promotion === "q") ownQPromo++; else ownUnder++; }
+      if (byUs) { ownPromotions++; if (mv.promotion === "q") ownQPromo++; else ownUnder++; }
       else if (mv.promotion === "q") themQPromo++;
     }
     if (byUs && mv.piece === "p") ownPawnMoves++;
     if (byUs && mv.piece === "k") ownKingMoves++;
     if (byUs && (mv.san.includes("+") || mv.san.includes("#"))) ownChecks++;
     if (ply <= 5 && countType(c, us, "q") < startOwnQ) queenGoneEarly = true;
+    const pawnsNow = countType(c, us, "p") + ownPromotions;
+    if (pawnsNow < minOwnPawns) minOwnPawns = pawnsNow;
     const own = materialOf(c, us);
     const opp = materialOf(c, them);
     if (own < ownMin) ownMin = own;
@@ -154,6 +159,44 @@ export function features(fen, cand, us, priorKeys) {
       if (cheapest < VAL[pc.type]) hanging += VAL[pc.type] - cheapest;
     }
   }
+  let hangingPawns = 0;
+  let attackedPawns = 0;
+  let undefendedPawns = 0;
+  for (const row of after.board()) for (const pc of row) {
+    if (!pc || pc.color !== us || pc.type !== "p") continue;
+    const att = after.attackers(pc.square, them);
+    const def = after.attackers(pc.square, us);
+    if (att.length) attackedPawns++;
+    if (att.length && !def.length) hangingPawns++;
+    else if (att.length && def.length) {
+      let cheapest = 9999;
+      for (const a of att) { const ap = after.get(a); if (ap) cheapest = Math.min(cheapest, VAL[ap.type]); }
+      if (cheapest <= 100) hangingPawns += 0; // defended, not counted as hanging
+    }
+    if (!def.length && !att.length) undefendedPawns++;
+  }
+  const afterOwnPawns = countType(after, us, "p");
+  const pawnAdvance = (firstMove && firstMove.piece === "p") ? (us === "w" ? rankOf(firstMove.to) - rankOf(firstMove.from) : rankOf(firstMove.from) - rankOf(firstMove.to)) : 0;
+  let passedOwn = 0;
+  // rough passed pawn count at end of PV
+  const endBoard = c.board();
+  const pawnSquares = [];
+  for (let ri = 0; ri < 8; ri++) for (let fi = 0; fi < 8; fi++) {
+    const pc = endBoard[ri][fi];
+    if (pc && pc.type === "p") pawnSquares.push({ color: pc.color, f: fi, r: 8 - ri });
+  }
+  for (const pw of pawnSquares) {
+    if (pw.color !== us) continue;
+    let blocked = false;
+    for (const epw of pawnSquares) {
+      if (epw.color === us) continue;
+      if (Math.abs(epw.f - pw.f) > 1) continue;
+      if (us === "w" ? epw.r > pw.r : epw.r < pw.r) blocked = true;
+    }
+    if (!blocked) passedOwn++;
+  }
+  const pawnsLeftToPromote = countType(c, us, "p");
+
   const endKing = kingSq(c, us);
   const kingDist = cheby(rootKing, firstMove && firstMove.piece === "k" ? firstMove.to : rootKing);
   let kingAdv = 0;
@@ -202,6 +245,8 @@ export function features(fen, cand, us, priorKeys) {
     simplified: ownCaptures,
     pieceCountEnd,
     halfmove: parseInt(c.fen().split(" ")[4] || "0", 10) || 0,
+    startOwnPawns, pawnsLost: Math.max(0, startOwnPawns - minOwnPawns),
+    hangingPawns, attackedPawns, afterOwnPawns, pawnAdvance, passedOwn, pawnsLeftToPromote, ownPromotions,
   };
 }
 
@@ -282,14 +327,26 @@ function goalScore(preset, f, sfUs, ctx) {
     case "standard":
       return sfUs;
     case "maxqueens": {
-      let s = sfUs * 0.35;
-      s += f.ownQPromo * 1400;
-      s += f.ownUnder * 200;
-      s += Math.max(0, f.endOwnQ - f.startOwnQ) * 900;
-      s += f.endOwnQ * 120;
-      if (f.promo === "q") s += 800;
-      s += f.passedPush * 12;
-      if (f.balanceDrop > 150 && sfUs < -200) s -= f.balanceDrop;
+      // Farm queens: keep pawns, promote them, and keep the game going.
+      let s = Math.max(-250, Math.min(250, sfUs)) * 0.15;
+      s += f.ownQPromo * 1600;
+      s += Math.max(0, f.endOwnQ - f.startOwnQ) * 1200;
+      if (f.promo === "q") s += 1400;
+      if (f.promo && f.promo !== "q") s -= 400;
+      s -= f.pawnsLost * 900;
+      s -= f.hangingPawns * 350;
+      // losing pieces, not counting a pawn that promoted
+      const pieceLoss = Math.max(0, f.balanceDrop - f.pawnsLost * 100);
+      if (pieceLoss > 80) s -= 500 + pieceLoss;
+      s += f.pawnAdvance * 40;
+      s += f.passedOwn * 80;
+      s += f.passedPush * 8;
+      const canFarm = (f.startOwnPawns || 0) > 0;
+      if (f.checkmate && f.mateByUs && canFarm && f.ownQPromo === 0 && f.promo !== "q") s -= 2500;
+      if (f.stalemate && canFarm) s -= 2200;
+      if (f.checkmate && !f.mateByUs) s -= 20000;
+      if (sfUs < -100) s -= 3000 + Math.min(4000, -100 - sfUs);
+      if (sfUs < -50000) s -= 20000; // getting mated
       return s;
     }
     case "nopieces": {
@@ -460,8 +517,11 @@ function reasonFor(preset, f, sfUs, extra) {
     case "maxqueens":
       if (f.promo === "q") bits.push("promotes to a queen now");
       else if (f.ownQPromo) bits.push("the line promotes to a queen");
-      else if (f.endOwnQ > f.startOwnQ) bits.push("ends with more queens");
-      else bits.push("keeps the promotion plan while Stockfish likes the position");
+      else if (f.pawnsLost) bits.push("loses " + f.pawnsLost + " pawn" + (f.pawnsLost === 1 ? "" : "s") + " along the line");
+      else if (f.hangingPawns) bits.push("leaves a pawn unprotected");
+      else if (f.isPawn) bits.push("keeps its pawns and moves a pawn forward");
+      else bits.push("keeps its pawns safe for later promotion");
+      if (f.checkmate && f.mateByUs) bits.push("checkmate ends the queen farm");
       break;
     case "nopieces":
       if (f.balanceDrop > 80 || f.ownLost > 130) bits.push("this line loses material");

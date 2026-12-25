@@ -28,7 +28,7 @@ const state = {
   weights: Object.assign({}, DEFAULT_WEIGHTS),
   modified: false,
   customName: null,
-  side: "w",
+  side: "auto",
   orientation: "w",
   auto: true,
   editor: false,
@@ -86,12 +86,36 @@ function clearArrows() {
   board.removeMarkers(RING);
 }
 
+function legalSuggestion(line, chess) {
+  if (!line || !line.uci || line.uci.length < 4) return false;
+  const from = line.uci.slice(0, 2);
+  const to = line.uci.slice(2, 4);
+  const promo = line.uci[4] || undefined;
+  const pc = chess.get(from);
+  if (!pc || pc.color !== chess.turn()) return false;
+  return chess.moves({ square: from, verbose: true }).some((m) => m.to === to && (!promo || m.promotion === promo) && (promo || !m.promotion));
+}
+
+// Drop any suggestion that is not a legal move for the side to move in the current position.
+function filterLegalLines(lines, fen) {
+  const chess = new Chess(fen || currentFen());
+  const kept = [];
+  for (const l of lines || []) {
+    if (legalSuggestion(l, chess)) kept.push(l);
+    else console.warn("Dropped illegal suggestion", l && l.uci, "in", chess.fen());
+  }
+  return kept;
+}
+
 function drawArrows(lines) {
   board.removeArrows();
   const types = [ARROW.best, ARROW.second, ARROW.third];
-  for (let i = Math.min(lines.length, 3) - 1; i >= 0; i--) {
-    const l = lines[i];
-    if (l.from && l.to) board.addArrow(types[i], l.from, l.to);
+  const safe = filterLegalLines(lines, currentFen()).slice(0, 3);
+  for (let i = safe.length - 1; i >= 0; i--) {
+    const l = safe[i];
+    const from = l.uci.slice(0, 2);
+    const to = l.uci.slice(2, 4);
+    board.addArrow(types[i], from, to);
   }
 }
 
@@ -677,6 +701,8 @@ function startStockfish() {
     if (line === "readyok") { sfReady = true; window.__sfReady = true; if (sfPending && sfPending.waitingReady) { sfPending.waitingReady = false; if (sfIgnoreBest > 0) sfPending.waitingStop = true; else sfSendGo(sfPending); } return; }
     if (!sfPending) return;
     if (line.startsWith("info ")) {
+      // Ignore output from a search that was stopped, or from before the current go was sent.
+      if (sfIgnoreBest > 0 || !sfPending || !sfPending.goSent) return;
       const nps = / nps (\d+)/.exec(line);
       const nodes = / nodes (\d+)/.exec(line);
       const d = /depth (\d+)/.exec(line);
@@ -723,12 +749,20 @@ function scheduleLive() {
 function positionCommand(fen) {
   const moves = historyMoves();
   if (moves.length && state.positions[0]) {
-    return "position fen " + state.positions[0] + " moves " + moves.map((m) => m.from + m.to + (m.promotion || "")).join(" ");
+    try {
+      const replay = new Chess(state.positions[0]);
+      for (const m of moves) replay.move({ from: m.from, to: m.to, promotion: m.promotion || undefined });
+      if (replay.fen() === fen) {
+        return "position fen " + state.positions[0] + " moves " + moves.map((m) => m.from + m.to + (m.promotion || "")).join(" ");
+      }
+    } catch (e) { /* fall through to the current FEN */ }
   }
   return "position fen " + fen;
 }
 
 function sfSendGo(p) {
+  p.goSent = true;
+  p.infos = {};
   sfWorker.postMessage("setoption name MultiPV value " + p.multipv);
   sfWorker.postMessage(p.position || ("position fen " + p.fen));
   let go = "go depth " + p.depth + " movetime " + p.movetime;
@@ -795,10 +829,12 @@ function buildSfResult(fen, infos, us, preset, seed, meta) {
     sfWhite: whiteEvalFromInfos(infos, fen),
     moverIsUs: ranked.moverIsUs,
     engine: meta.label,
+    fen,
   };
 }
 
 function showLive(result, meta) {
+  if (result) result.lines = filterLegalLines(result.lines, currentFen());
   const el = $("liveSearch");
   if (el) {
     const nps = meta.nps ? (meta.nps >= 1000000 ? (meta.nps / 1000000).toFixed(1) + "M" : Math.round(meta.nps / 1000) + "k") : "-";
@@ -981,6 +1017,11 @@ function stockfishReason(fen, sans) {
 function finishAnalysis(result, error, label) {
   state.analyzing = false;
   if (error) { setStatus(error); $("recommendations").innerHTML = '<li class="muted">' + escapeHtml(error) + "</li>"; window.__lastAnalysis = { error }; return; }
+  if (result.fen && result.fen !== currentFen()) {
+    console.warn("Dropped stale analysis for", result.fen, "current", currentFen());
+    return;
+  }
+  result.lines = filterLegalLines(result.lines, currentFen());
   state.lastResult = result;
   const lines = result.lines || [];
   $("engineLabel").textContent = "· " + (label || pendingLabel || "Built-in goal engine");
@@ -1068,6 +1109,7 @@ function playBest() {
 
 function positionChanged(force) {
   clearArrows();
+  $("recommendations").innerHTML = '<li class="muted">Thinking…</li>';
   state.lastResult = null;
   window.__lastAnalysis = null;
   updatePhase();
@@ -1084,7 +1126,7 @@ function positionChanged(force) {
 }
 
 function saveLastState() {
-  try { localStorage.setItem(STATE_KEY, JSON.stringify({ side: state.side })); } catch (e) {}
+  try { localStorage.setItem(STATE_KEY, JSON.stringify({ side: state.side, sideUserChosen: state.sideUserChosen === true })); } catch (e) {}
 }
 
 // ------------------------------------------------------------------ help
@@ -1095,7 +1137,7 @@ function buildHelp() {
     "<h3>Use it with Duolingo Chess or any game</h3>" +
     "<ol>" +
     "<li>Look at your game and copy the position. If you have a FEN, paste it into the <b>Position (FEN)</b> box and press <b>Load</b>. If not, press <b>Setup</b>, place the pieces by tapping, choose who moves next, and press <b>Done</b>.</li>" +
-    "<li>Choose your side in <b>Analyze for</b> (White or Black). Press <b>Flip</b> if you want your side at the bottom.</li>" +
+    "<li>Leave <b>Analyze for</b> on <b>Side to move</b> so the arrows always show the next move for whoever is to move. You can also pick White or Black. Press <b>Flip</b> if you want your side at the bottom.</li>" +
     "<li>Tap a <b>goal preset</b>, for example “Max Queens / Promotions”.</li>" +
     "<li>Look at the arrows. The thick green arrow is the best move for that goal, then blue, then thin orange. Play the green move in your real game.</li>" +
     "<li>When your opponent replies, play that reply on this board too (drag the piece). New arrows appear for your next move.</li>" +
@@ -1150,6 +1192,7 @@ function init() {
   $("autoAnalyze").onchange = (e) => { state.auto = e.target.checked; };
   $("sideSelect").onchange = (e) => {
     state.side = e.target.value;
+    state.sideUserChosen = true;
     if (state.side !== "auto" && state.orientation !== state.side) {
       state.orientation = state.side;
       board.setOrientation(state.orientation === "w" ? COLOR.white : COLOR.black, true);
@@ -1186,7 +1229,7 @@ function init() {
 
   try {
     const last = JSON.parse(localStorage.getItem(STATE_KEY) || "null");
-    if (last && last.side) {
+    if (last && last.side && last.sideUserChosen) {
       state.side = last.side; $("sideSelect").value = last.side;
       if (last.side === "b") { state.orientation = "b"; board.setOrientation(COLOR.black, false); }
     }
